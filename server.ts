@@ -7,7 +7,7 @@ import { createServer as createViteServer } from "vite";
 import cors from "cors";
 import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
-import { spawn, exec, ChildProcess } from "child_process";
+import { spawn, exec, execSync, ChildProcess } from "child_process";
 import { promisify } from "util";
 import { Socket } from "net";
 
@@ -15,7 +15,6 @@ const execAsync = promisify(exec);
 
 // 1. Safe Git Directory Configuration on Backend Startup
 try {
-  const { execSync } = require("child_process");
   execSync('git config --global --add safe.directory "*"', { stdio: "ignore" });
   console.log('✅ Configured Git global safe.directory "*"');
 } catch (gitConfigErr: any) {
@@ -80,6 +79,24 @@ function formatAuthedGithubUrl(url: string, token?: string): string {
   }
 
   return cleanUrl;
+}
+
+// Helper to strip email domain (e.g. mattomeo15@gmail.com -> mattomeo15) for Docker Hub namespaces
+function sanitizeDockerNamespace(user?: string): string {
+  if (!user) return "";
+  return user.trim().split("@")[0].trim();
+}
+
+function sanitizeImageRef(raw?: string): string {
+  if (!raw) return "";
+  const trimmed = raw.trim();
+  const slashIdx = trimmed.indexOf("/");
+  if (slashIdx > 0) {
+    const ns = sanitizeDockerNamespace(trimmed.slice(0, slashIdx));
+    const rest = trimmed.slice(slashIdx + 1);
+    return ns ? `${ns}/${rest}` : rest;
+  }
+  return trimmed;
 }
 
 // Helper for JSON storage with error handling
@@ -1015,7 +1032,8 @@ with zipfile.ZipFile(sys.stdout.buffer, "w", zipfile.ZIP_DEFLATED) as zf:
       const token = loginData.token;
 
       // Fetch user's repositories from Docker Hub
-      const reposRes = await fetch(`https://hub.docker.com/v2/namespaces/${username}/repositories?page_size=100`, {
+      const namespace = sanitizeDockerNamespace(username);
+      const reposRes = await fetch(`https://hub.docker.com/v2/namespaces/${namespace}/repositories?page_size=100`, {
         headers: {
           Authorization: `Bearer ${token}`,
           Accept: "application/json",
@@ -1029,8 +1047,8 @@ with zipfile.ZipFile(sys.stdout.buffer, "w", zipfile.ZIP_DEFLATED) as zf:
       const reposData: any = await reposRes.json();
       const repos = (reposData.results || []).map((r: any) => ({
         name: r.name,
-        namespace: r.namespace || username,
-        full_name: `${r.namespace || username}/${r.name}`,
+        namespace: r.namespace || namespace,
+        full_name: `${r.namespace || namespace}/${r.name}`,
         is_private: !!r.is_private,
         star_count: r.star_count || 0,
         pull_count: r.pull_count || 0,
@@ -1060,8 +1078,9 @@ with zipfile.ZipFile(sys.stdout.buffer, "w", zipfile.ZIP_DEFLATED) as zf:
     const username = (currentSettings.dockerhub_username || currentSettings.docker_username || "").trim();
     const tokenOrPassword = (currentSettings.dockerhub_token || currentSettings.docker_token || currentSettings.docker_password || "").trim();
 
-    const parts = imageName.split("/");
-    const namespace = parts.length === 1 ? (username || "library") : parts[0];
+    const cleanImageName = sanitizeImageRef(imageName);
+    const parts = cleanImageName.split("/");
+    const namespace = sanitizeDockerNamespace(parts.length === 1 ? (username || "library") : parts[0]);
     const repo = parts.length === 1 ? parts[0] : parts[1];
 
     let headers: Record<string, string> = { Accept: "application/json" };
@@ -1120,8 +1139,9 @@ with zipfile.ZipFile(sys.stdout.buffer, "w", zipfile.ZIP_DEFLATED) as zf:
     const username = (currentSettings.dockerhub_username || currentSettings.docker_username || "").trim();
     const tokenOrPassword = (currentSettings.dockerhub_token || currentSettings.docker_token || currentSettings.docker_password || "").trim();
 
-    const parts = imageName.split("/");
-    const namespace = parts.length === 1 ? (username || "library") : parts[0];
+    const cleanImageName = sanitizeImageRef(imageName);
+    const parts = cleanImageName.split("/");
+    const namespace = sanitizeDockerNamespace(parts.length === 1 ? (username || "library") : parts[0]);
     const repo = parts.length === 1 ? parts[0] : parts[1];
 
     let headers: Record<string, string> = { Accept: "application/json" };
@@ -1289,7 +1309,6 @@ with zipfile.ZipFile(sys.stdout.buffer, "w", zipfile.ZIP_DEFLATED) as zf:
     res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
 
     if (fs.existsSync("/var/run/docker.sock")) {
-      const { spawn } = require("child_process");
       const proc = spawn("docker", ["save", targetTag]);
       proc.stdout.pipe(res);
       proc.stderr.on("data", (d: any) => console.error("docker save error:", d.toString()));
@@ -1588,10 +1607,11 @@ with zipfile.ZipFile(sys.stdout.buffer, "w", zipfile.ZIP_DEFLATED) as zf:
 
       const dockerSockExists = fs.existsSync("/var/run/docker.sock");
 
-      // Format target image tag using configured Docker Hub username if available
-      let targetRepo = job.image_name || "dockforge";
-      if (dockerUser && !targetRepo.includes("/")) {
-        targetRepo = `${dockerUser}/${targetRepo}`;
+      // Format target image tag using configured Docker Hub namespace (drop @domain if email)
+      const dockerNamespace = sanitizeDockerNamespace(dockerUser);
+      let targetRepo = sanitizeImageRef(job.image_name || "dockforge");
+      if (dockerNamespace && !targetRepo.includes("/")) {
+        targetRepo = `${dockerNamespace}/${targetRepo}`;
       }
       fullImageTag = `${targetRepo}:${job.tag}`;
 
@@ -1847,15 +1867,10 @@ with zipfile.ZipFile(sys.stdout.buffer, "w", zipfile.ZIP_DEFLATED) as zf:
   const frontendPath = path.join(process.cwd(), "frontend");
   const frontendPublicPath = path.join(frontendPath, "public");
 
-  app.use("/frontend", express.static(frontendPath));
-  app.use("/public", express.static(frontendPublicPath));
-  app.use("/css", express.static(path.join(frontendPath, "css")));
-  app.use("/js", express.static(path.join(frontendPath, "js")));
-
   app.get(["/logo.png", "/public/logo.png", "/frontend/public/logo.png"], (req, res) => {
     const possibleFiles = [
-      path.join(distPath, "logo.png"),
       path.join(frontendPublicPath, "logo.png"),
+      path.join(distPath, "logo.png"),
       path.join(publicPath, "logo.png")
     ];
     for (const f of possibleFiles) {
@@ -1866,8 +1881,8 @@ with zipfile.ZipFile(sys.stdout.buffer, "w", zipfile.ZIP_DEFLATED) as zf:
 
   app.get(["/chime.wav", "/public/chime.wav", "/frontend/public/chime.wav"], (req, res) => {
     const possibleFiles = [
-      path.join(distPath, "chime.wav"),
       path.join(frontendPublicPath, "chime.wav"),
+      path.join(distPath, "chime.wav"),
       path.join(publicPath, "chime.wav")
     ];
     for (const f of possibleFiles) {
@@ -1875,14 +1890,6 @@ with zipfile.ZipFile(sys.stdout.buffer, "w", zipfile.ZIP_DEFLATED) as zf:
     }
     res.status(404).send("Not found");
   });
-
-  if (fs.existsSync(distPath)) {
-    app.use(express.static(distPath));
-  }
-  if (fs.existsSync(publicPath)) {
-    app.use("/public", express.static(publicPath));
-    app.use(express.static(publicPath));
-  }
 
   if (process.env.NODE_ENV !== "production") {
     const vite = await createViteServer({
@@ -1892,21 +1899,32 @@ with zipfile.ZipFile(sys.stdout.buffer, "w", zipfile.ZIP_DEFLATED) as zf:
     viteServerInstance = vite;
     app.use(vite.middlewares);
 
+    app.use("/public", express.static(frontendPublicPath));
+    if (fs.existsSync(publicPath)) {
+      app.use("/public", express.static(publicPath));
+      app.use(express.static(publicPath));
+    }
+
     app.get("*", (req, res, next) => {
       if (req.path.startsWith("/api") || req.path.startsWith("/ws")) {
         return next();
       }
-      const requestedFrontendFile = path.join(frontendPath, req.path.replace(/^\/frontend/, ""));
-      if (fs.existsSync(requestedFrontendFile) && fs.statSync(requestedFrontendFile).isFile()) {
-        return res.sendFile(requestedFrontendFile);
-      }
-      const indexPath = fs.existsSync(path.join(distPath, "index.html"))
-        ? path.join(distPath, "index.html")
-        : path.join(process.cwd(), "index.html");
+      const indexPath = path.join(process.cwd(), "index.html");
       res.sendFile(indexPath);
     });
   } else {
-    app.use(express.static(distPath));
+    if (fs.existsSync(distPath)) {
+      app.use(express.static(distPath));
+    }
+    app.use("/frontend", express.static(frontendPath));
+    app.use("/public", express.static(frontendPublicPath));
+    app.use("/css", express.static(path.join(frontendPath, "css")));
+    app.use("/js", express.static(path.join(frontendPath, "js")));
+    if (fs.existsSync(publicPath)) {
+      app.use("/public", express.static(publicPath));
+      app.use(express.static(publicPath));
+    }
+
     app.get("*", (req, res, next) => {
       if (req.path.startsWith("/api") || req.path.startsWith("/ws")) {
         return res.status(404).json({ detail: "Not Found" });

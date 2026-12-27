@@ -26,8 +26,9 @@ class DockerHubService:
                 raise RuntimeError("Failed to authenticate with Docker Hub")
 
             token = login_res.json().get("token")
+            namespace = (username or "").strip().split("@", 1)[0].strip()
             repos_res = await client.get(
-                f"https://hub.docker.com/v2/namespaces/{username}/repositories?page_size=100",
+                f"https://hub.docker.com/v2/namespaces/{namespace}/repositories?page_size=100",
                 headers={"Authorization": f"Bearer {token}", "Accept": "application/json"},
                 timeout=10.0
             )
@@ -38,8 +39,8 @@ class DockerHubService:
             return [
                 {
                     "name": r.get("name"),
-                    "namespace": r.get("namespace", username),
-                    "full_name": f"{r.get('namespace', username)}/{r.get('name')}",
+                    "namespace": r.get("namespace", namespace),
+                    "full_name": f"{r.get('namespace', namespace)}/{r.get('name')}",
                     "is_private": bool(r.get("is_private")),
                     "star_count": r.get("star_count", 0),
                     "pull_count": r.get("pull_count", 0),

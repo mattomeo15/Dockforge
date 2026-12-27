@@ -47,10 +47,15 @@ class DockerService:
         img = (image_name or "dockforge").strip()
         t = (tag or "latest").strip()
 
+        if "/" in img:
+            ns, rest = img.split("/", 1)
+            ns = ns.split("@", 1)[0].strip()
+            img = f"{ns}/{rest}" if ns else rest
+
         if ":" in img:
             return img
 
-        dh_user = (dockerhub_username or "").strip()
+        dh_user = (dockerhub_username or "").strip().split("@", 1)[0].strip()
         if dh_user and "/" not in img:
             full_repo = f"{dh_user}/{img}"
         else:

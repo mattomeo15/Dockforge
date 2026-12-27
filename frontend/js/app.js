@@ -677,7 +677,7 @@ import '../css/styles.css';
       } else if (state.activeJobLogs.includes('Git Push Failed') || state.activeJobLogs.includes('Push Rejected') || state.activeJobLogs.includes('💥 Error: /workspace is not a Git repository')) {
         showToast('Git Push failed. Check Build Console for details.', true);
       } else if (state.activeJobLogs.includes('DOCKER BUILD FINISHED SUCCESSFULLY') || state.activeJobLogs.includes('LOCAL DOCKER BUILD FINISHED SUCCESSFULLY') || state.activeJobLogs.includes('BUILD & PUSH JOB FINISHED SUCCESSFULLY') || state.activeJobLogs.includes('Successfully built')) {
-        const buildTag = state.dockerTargetImageTagInput || state.dockerLocalTagInput || 'latest';
+        const buildTag = sanitizeImageRef(state.dockerTargetImageTagInput || state.dockerLocalTagInput || 'latest');
         const parsed = parseRepoAndTag(buildTag);
         const activeRepoName = getCurrentRepoName();
         state.lastLocalBuild = {
@@ -827,22 +827,39 @@ import '../css/styles.css';
     `;
   }
 
+  function sanitizeDockerNamespace(user) {
+    if (!user) return '';
+    return String(user).trim().split('@')[0].trim();
+  }
+
+  function sanitizeImageRef(raw) {
+    if (!raw) return '';
+    const trimmed = String(raw).trim();
+    const slashIdx = trimmed.indexOf('/');
+    if (slashIdx > 0) {
+      const ns = sanitizeDockerNamespace(trimmed.slice(0, slashIdx));
+      const rest = trimmed.slice(slashIdx + 1);
+      return ns ? `${ns}/${rest}` : rest;
+    }
+    return trimmed;
+  }
+
   function getDockerHubConfig() {
     const dhUser = (state.settings && (state.settings.dockerhub_username || state.settings.docker_username || state.settings.dockerHubUsername || state.settings.username)) ||
                    (state.currentCredentials && (state.currentCredentials.dockerhub_username || state.currentCredentials.docker_username)) ||
                    safeLocalStorageGet('dockforge_dh_username') || '';
 
-    let username = dhUser ? dhUser.trim() : '';
+    let username = sanitizeDockerNamespace(dhUser);
     let repoName = '';
 
     // Determine target repository for current project / build
     let rawRepo = '';
     if (state.dockerImageInput && state.dockerImageInput !== 'my-username/my-service') {
-      rawRepo = state.dockerImageInput.trim();
+      rawRepo = sanitizeImageRef(state.dockerImageInput);
     } else if (state.lastLocalBuild && state.lastLocalBuild.image_name) {
-      rawRepo = state.lastLocalBuild.image_name.trim();
+      rawRepo = sanitizeImageRef(state.lastLocalBuild.image_name);
     } else if (state.lastLocalBuild && state.lastLocalBuild.tag && state.lastLocalBuild.tag.includes('/')) {
-      rawRepo = state.lastLocalBuild.tag.split(':')[0].trim();
+      rawRepo = sanitizeImageRef(state.lastLocalBuild.tag.split(':')[0]);
     } else if ((state.activeProject && state.activeProject !== 'No Project Loaded') || (state.activeRepo && state.activeRepo.name && state.activeRepo.name !== 'No Project Loaded')) {
       rawRepo = getCurrentRepoName();
     }
@@ -851,7 +868,7 @@ import '../css/styles.css';
       if (rawRepo.includes('/')) {
         const parts = rawRepo.split('/');
         if (!username) {
-          username = parts[0].trim();
+          username = sanitizeDockerNamespace(parts[0]);
         }
         repoName = parts.slice(1).join('/').split(':')[0].trim();
       } else {
@@ -1967,9 +1984,11 @@ import '../css/styles.css';
       }
     }
 
-    const dhUser = (state.settings && (state.settings.dockerhub_username || state.settings.docker_username || state.settings.username)) ||
-                   (state.currentCredentials && (state.currentCredentials.dockerhub_username || state.currentCredentials.docker_username)) ||
-                   safeLocalStorageGet('dockforge_dh_username') || '';
+    const dhUser = sanitizeDockerNamespace(
+      (state.settings && (state.settings.dockerhub_username || state.settings.docker_username || state.settings.username)) ||
+      (state.currentCredentials && (state.currentCredentials.dockerhub_username || state.currentCredentials.docker_username)) ||
+      safeLocalStorageGet('dockforge_dh_username') || ''
+    );
 
     const defaultTag = dhUser ? `${dhUser}/${currentRepo}:latest` : `${currentRepo}:latest`;
     state.dockerTargetImageTagInput = defaultTag;
@@ -1979,9 +1998,11 @@ import '../css/styles.css';
   }
 
   function parseRepoAndTag(rawInput) {
-    const dhUser = (state.settings && (state.settings.dockerhub_username || state.settings.docker_username || state.settings.dockerHubUsername || state.settings.username)) ||
-                   (state.currentCredentials && (state.currentCredentials.dockerhub_username || state.currentCredentials.docker_username)) ||
-                   safeLocalStorageGet('dockforge_dh_username') || '';
+    const dhUser = sanitizeDockerNamespace(
+      (state.settings && (state.settings.dockerhub_username || state.settings.docker_username || state.settings.dockerHubUsername || state.settings.username)) ||
+      (state.currentCredentials && (state.currentCredentials.dockerhub_username || state.currentCredentials.docker_username)) ||
+      safeLocalStorageGet('dockforge_dh_username') || ''
+    );
     const currentWorkspaceName = getCurrentRepoName();
 
     let input = (rawInput || '').trim();
@@ -2010,6 +2031,8 @@ import '../css/styles.css';
         repo = input;
       }
     }
+
+    repo = sanitizeImageRef(repo);
 
     if (repo && repo !== 'my-username/my-service') {
       if (repo.includes('/')) {
@@ -2082,15 +2105,15 @@ import '../css/styles.css';
   }
 
   function renderBuildModal() {
-    const dhUser = state.settings?.dockerhub_username || state.settings?.docker_username || state.settings?.username || '';
+    const dhUser = sanitizeDockerNamespace(state.settings?.dockerhub_username || state.settings?.docker_username || state.settings?.username || '');
     const currentRepoName = getCurrentRepoName();
     const defaultTag = dhUser ? `${dhUser}/${currentRepoName}:latest` : `${currentRepoName}:latest`;
     
-    let currentTargetTag = state.dockerTargetImageTagInput;
+    let currentTargetTag = sanitizeImageRef(state.dockerTargetImageTagInput);
     if (!currentTargetTag || !currentTargetTag.includes(currentRepoName)) {
       currentTargetTag = defaultTag;
-      state.dockerTargetImageTagInput = defaultTag;
     }
+    state.dockerTargetImageTagInput = currentTargetTag;
 
     return `
       <div class="fixed inset-0 z-50 flex items-center justify-center dark:bg-slate-950/80 bg-slate-900/50 backdrop-blur-sm p-4">
@@ -2137,7 +2160,7 @@ import '../css/styles.css';
   }
 
   function renderPushDockerModal() {
-    const dhUser = state.settings?.dockerhub_username || state.settings?.docker_username || '';
+    const dhUser = sanitizeDockerNamespace(state.settings?.dockerhub_username || state.settings?.docker_username || '');
 
     let inputToParse = state.dockerImageInput;
     if (!inputToParse || inputToParse === 'my-username/my-service') {
@@ -3824,13 +3847,14 @@ import '../css/styles.css';
     document.getElementById('form-build-image')?.addEventListener('submit', async (e) => {
       e.preventDefault();
       const targetInput = document.getElementById('build-target-image-tag');
-      const targetTag = targetInput ? targetInput.value.trim() : '';
+      const targetTag = sanitizeImageRef(targetInput ? targetInput.value : '');
 
       if (!targetTag) {
         showToast('Please enter a target image tag', true);
         return;
       }
 
+      if (targetInput) targetInput.value = targetTag;
       state.dockerTargetImageTagInput = targetTag;
 
       let imageName = 'dockforge';
@@ -3947,7 +3971,7 @@ import '../css/styles.css';
       e.preventDefault();
       const repoInput = document.getElementById('push-docker-repo');
       const tagInput = document.getElementById('push-docker-tag');
-      const imageName = repoInput ? repoInput.value.trim() : '';
+      const imageName = sanitizeImageRef(repoInput ? repoInput.value : '');
       const tag = tagInput ? tagInput.value.trim() || 'latest' : 'latest';
 
       if (!imageName) {
@@ -3955,6 +3979,7 @@ import '../css/styles.css';
         return;
       }
 
+      if (repoInput) repoInput.value = imageName;
       state.dockerImageInput = imageName;
       state.dockerTagInput = tag;
 
